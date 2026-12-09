@@ -2,12 +2,19 @@ name: Release
 
 on:
   create:
+  workflow_dispatch:
 
 jobs:
   release-automation:
     name: Build App
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost "$AGENT_TOOLSDIRECTORY/CodeQL"
+          df -h /
+
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -47,9 +54,25 @@ jobs:
         env:
           GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
         run: |
-          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=${{ env.VERSION_NAME }} --stacktrace --no-daemon
+          echo "autosignReleaseWithDebugKey=" >> local.properties
+          ( while true; do echo "MON $(date +%T)"; free -m | sed -n 2p; df -h / | tail -1; sleep 60; done ) &
+          MON_PID=$!
+          trap "kill $MON_PID 2>/dev/null || true" EXIT
+          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=${{ env.VERSION_NAME }} --stacktrace --no-daemon --max-workers=2
+
+      - name: Upload APKs
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: gradle/build/app/outputs/apk/forkRelease/*.apk
+
+      - name: Show kernel kill messages
+        if: always()
+        run: sudo dmesg | grep -i -E "out of memory|killed process" | tail -20 || true
 
       - name: Create signed APKs
+        if: false
         uses: akliuxingyuan/sign-android-release@v2.0.1
         with:
           releaseDir: gradle/build/app/outputs/apk/forkRelease/
